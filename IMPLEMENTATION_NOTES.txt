@@ -1,0 +1,158 @@
+TEMPDRL - PREMIER DIAGNOSTIC ET SUIVI D'IMPLEMENTATION
+Date: 2026-12-01
+
+PREMIERES OBSERVATIONS
+
+1. Etat initial du depot
+- Le depot ne contenait aucun code Python, aucun environnement de marche, aucun
+  agent DRL et aucun jeu de tests.
+- Il ne contenait que le README, deux PDF de reference, les proprietes de la
+  batterie proposees dans l'article et le PDF recensant les critiques.
+- Aucune donnee AEMO historique, aucun historique de prix Spot/FCAS ni aucune
+  serie d'evenements de contingence n'etait disponible.
+
+2. Limites des resultats actuels
+- Les tests verifies ne mesurent pas la qualite economique de l'agent.
+- La demonstration synthétique utilise une action factice fixe.
+- Aucun agent n'a ete entraîne, compare sur plusieurs graines ou teste sur des
+  donnees reelles.
+- Le chiffre produit par la demonstration ne doit donc pas etre interprete
+  comme un revenu NEM ni comme une preuve d'une amelioration.
+
+3. Premieres validations realisees
+- 2 tests passent sur 2.
+- Les actions respectent les limites de SoC dans le test environnement.
+- Les observations ont la forme attendue par Gymnasium.
+- La compilation Python est correcte.
+- Une demonstration sur 30 jours produit 131.48 unites arbitraires avec la
+  politique factice actuelle.
+
+4. Deuxieme passe d'implementation
+- La récompense potentielle est configurable avec shaping_beta.
+- Le gamma vaut 0.999 par défaut et peut être modifié.
+- Les épisodes peuvent imposer une valeur terminale configurable.
+- Les splits chronologiques et rolling-origin sont disponibles.
+- Une expérience fixe multi-seeds est disponible avec intervalle bootstrap.
+- Smoke test synthétique sur 3 graines: moyenne 98.6553, IC95
+  [93.0454, 104.4666].
+- Ces valeurs ne sont que des validations techniques; elles ne sont pas des
+  résultats économiques du marché NEM.
+
+5. Donnees reelles AEMO 2016
+- Table source: DISPATCHPRICE MMS, extraite via NEMOSIS.
+- Fenetre test Nov-Dec 2016: 17566 intervalles par region, soit 61 jours.
+- Fenetre complete: 105396 intervalles par region sur l'année 2016.
+- Colonnes: RRP Spot, RAISE6SEC, LOWER6SEC, RAISE60SEC, LOWER60SEC,
+  RAISE5MIN et LOWER5MIN.
+- Les 11 timestamps manquants ont été détectés sur une grille 5 minutes.
+- Ils sont conservés comme lacunes sans interpolation; les épisodes doivent
+  être recalés sur des blocs continus avant l'entraînement scientifique.
+- Vérification du papier: les paramètres repris sont Pmax=2 MW, PFCAS=1 MW,
+  10 MWh, Emin=0.5 MWh, Emax=9.5 MWh, efficacités 0.95, dt=5 minutes,
+  L=32, F=7, gamma original 0.99, beta shaping original 10.
+- La contrainte Softmax, le gamma 0.999, la shaping potentielle et les seeds
+  ont déjà été corrigés dans l'environnement.
+
+6. Premiere reference sur données réelles
+- Politique fixe commune a 3 graines sur novembre-décembre 2016.
+- Aucun agent SAC n'a été entraîné dans cette expérience.
+- Moyennes par région:
+  NSW 1952.04; QLD 1974.33; SA 5540.05; TAS 3103.48; VIC 1113.31.
+- Ces résultats ne mesurent pas une mise en oeuvre du TempDRL entraîné.
+- SA, TAS et VIC ont des jours négatifs sur cette référence fixe.
+- Les intervalles 5 minutes sont payés sur les revenus simulés, mais les
+  événements contingents réels et le clearing FCAS ne sont pas modélisés.
+
+7. Corrections techniques de la passe suivante
+- Replay n-step (n=5) implemente avec récompense actualisée gamma.
+- Encodage Transformer utilisé à l'état du SAC sur replay brut.
+- Graphes critiques, acteur et alpha séparés par detach pour éliminer les
+  backpropagations croisées.
+- Smoke-test SAC sur données AEMO VIC réussi.
+- Warning Transformer nested_tensor supprimé par norm_first=False.
+- Reindexage UTC 5 minutes disponible avec audit des trous.
+- 7 tests réussissent maintenant.
+
+Limitations restant à résoudre avec des données externes
+- Les événements contingents exigeants frequency/FCAS dispatch réels restent
+  nécessaires pour remplacer les événements synthétiques.
+- Le clearing par quantités/bandes prix reste un modèle de marché externe.
+- Les tests 5-10 graines, rolling-origin complet et CVaR nécessitent plusieurs
+  cycles d'entraînement coûteux.
+
+UPDATES DU PDF IMPLEMENTES
+
+8 - Variance et protocoles d'evaluation
+- Helpers de bootstrap par blocs disponibles.
+- Statistiques total, mediane, percentiles, pire jour et revenu sans les 1 %
+  d'intervalles les plus eleves disponibles.
+- Reste a faire: executions sur 5-10 graines, intervalles appariees, train/
+  validation/test, rolling-origin et choix des checkpoints hors du test.
+
+2 - Attribution de l'encodeur
+- Architectures latest-price, MLP aplati et Transformer presentes.
+- Reste a faire: MLP sur caracteristiques, GRU/CNN, sweep beta avec beta=0,
+  meme budget d'entrainement et experiences controlees entre graines.
+
+4 - Contraintes
+- Remplacement de deux actions charge/decharge binaires par une puissance nette
+  signe.
+- Allocation partagee des usages de puissance.
+- Capping de la puissance de charge/decharge par headroom/footroom.
+- Pas de penalite de contrainte fixe ni de termination lors d'une violation.
+- Reste a faire: allocation Softmax entre les marches, Lagrangien SAC pour les
+  contraintes qui restent effectivement soft.
+
+6 - Realisme du marche
+- Revenus Spot et FCAS simples, decharge, degradation au throughput et SoC.
+- FCAS n'est pas multiplie par l'efficacite dans la nouvelle implementation.
+- Reste a faire: enablement raise/lower simultane, evenements AEMO reels,
+  bandes prix-quantite, clearing, cout de degradation base sur DoD/rainflow,
+  efficacites dependantes de puissance, couts reseau et donnees recentes.
+
+1 - Mecanisme temporel
+- Entrees prix transformees par asinh puis standardisees.
+- Encodage positionnel sin/cos ajoute au Transformer.
+- Pooling par dernier token, moyenne ou requete apprenantes.
+- Heure du jour et age temporel inclus dans l'etat.
+- Reste a faire: test d'evaluation avec fenetres melangees et comparaison des
+  revenues pour etablir si l'agent utilise vraiment l'ordre.
+
+3 - Horizon temporel
+- gamma=0.999 configure.
+- Reste a faire: n-step avec n=5-10, episodes hebdomadaires, dates aleatoires,
+  SoC initial aleatoire, bootstrap en fin de limite temporelle, valeur terminale
+  de l'electricite stockee ou contrainte SoCfinal >= SoCinitial.
+
+5 - Risque et robustesse
+- Pas encore implemente.
+- Reste a faire: critic quantile/TQC, objectif CVaR, augmentation des prix,
+  embedding de region, plusieurs annees, forecast LSTM, stress tests spike/
+  prix negatifs/changement de regime et politique de fine-tuning.
+
+7 - Faim de donnees
+- Pas encore implemente.
+- Reste a faire: pre-entraînement masque ou multi-step, perte auxiliaire de
+  forecasting pendant le RL, pool de regions, demonstrations MILP, clonage
+  comportemental, demo buffer, reduction du modele, dropout/weight decay,
+  replay pondéré par recence et courbes mois/revenu.
+
+ORDRE DE CONTINUATION
+
+1. Obtenir des donnees historiques NEM/FCAS exploitables.
+2. Ajouter un chargement strict des donnees chronologiques et des splitters
+   train/validation/test.
+3. Completer le replay buffer, l'entrainement SAC et l'evaluation par graines.
+4. Executer les ablations latest, MLP aplati, MLP caracteristiques, GRU/CNN,
+   Transformer avec/sans positionnel et beta=0.
+5. Ajouter les contraintes de marche exactes et les evenements contingents.
+6. Executer les tests de robustesse, stress, rolling-origin et courbes de donnees.
+
+CRITERES DE VALIDATION
+
+- Aucun changement sera considere comme valide sans seed fixe ou multiple,
+  intervalle de confiance et jeu de test laisse en dehors du tuning.
+- Toute revue de revenu devra comparer le meme environnement, les memes donnees,
+  les memes budgets d'entraînement et les memes graines.
+- Tout revenu journalier devra inclure mediane, pire jour, IQR ou IC bootstrap
+  hebdomadaire et revenu avec exclusion du premier percentile.

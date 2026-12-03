@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tempdrl-battery"
+version = "0.1.0"
+description = "Corrected temporal-aware DRL implementation for joint NEM spot and FCAS bidding"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "pandas",
+    "torch",
+    "gymnasium",
+    "scipy",
+    "entsoe-py",
+]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+testpaths = ["tests"]
+
+[tool.setuptools.packages.find]
+include = ["tempdrl*"]
+exclude = ["data*", "checkpoints*", "scripts*", "tests*"]
+

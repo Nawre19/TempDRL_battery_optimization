@@ -1,0 +1,53 @@
+{
+  "source": "AEMO MMS via NEMOSIS",
+  "regions": {
+    "VIC": {
+      "rows": 1051944,
+      "start": "2016-01-01 00:05:00+00:00",
+      "end": "2025-12-31 23:55:00+00:00",
+      "irregular_intervals": 119,
+      "missing_timestamps": 0,
+      "regions": 1
+    },
+    "NSW": {
+      "rows": 1051944,
+      "start": "2016-01-01 00:05:00+00:00",
+      "end": "2025-12-31 23:55:00+00:00",
+      "irregular_intervals": 119,
+      "missing_timestamps": 0,
+      "regions": 1
+    },
+    "QLD": {
+      "rows": 1051944,
+      "start": "2016-01-01 00:05:00+00:00",
+      "end": "2025-12-31 23:55:00+00:00",
+      "irregular_intervals": 119,
+      "missing_timestamps": 0,
+      "regions": 1
+    },
+    "SA": {
+      "rows": 1051944,
+      "start": "2016-01-01 00:05:00+00:00",
+      "end": "2025-12-31 23:55:00+00:00",
+      "irregular_intervals": 119,
+      "missing_timestamps": 0,
+      "regions": 1
+    },
+    "TAS": {
+      "rows": 1051944,
+      "start": "2016-01-01 00:05:00+00:00",
+      "end": "2025-12-31 23:55:00+00:00",
+      "irregular_intervals": 119,
+      "missing_timestamps": 0,
+      "regions": 1
+    }
+  },
+  "training": {
+    "start": "2016-01-01 00:00:00+00:00",
+    "end_exclusive": "2024-01-01 09:35:00+00:00"
+  },
+  "test": {
+    "start": "2024-01-01 09:35:00+00:00",
+    "end_inclusive": "2025-12-31 23:59:59+00:00"
+  }
+}
