@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+checkpoints/
+data/nemosis_cache/
+data/nem2016_2025/*_all.csv

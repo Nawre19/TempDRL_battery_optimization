@@ -7,9 +7,37 @@ from gymnasium import spaces
 from .config import BatteryConfig
 from .features import asinh_standardize
 
+# Order of the four market logits stored in action[1:5].
+MARKETS = ("spot", "raise", "lower", "idle")
+
+
+def _ema_series(values: np.ndarray, tau: float) -> np.ndarray:
+    """Causal exponential moving average of a 1-D series (ema[0] = values[0])."""
+    series = values.astype(np.float64).tolist()
+    out = [series[0]]
+    for value in series[1:]:
+        out.append(tau * out[-1] + (1.0 - tau) * value)
+    return np.asarray(out, dtype=np.float64)
+
 
 class JointBatteryEnv(gym.Env):
-    """Gym environment with exact power and SoC feasibility constraints."""
+    """Battery bidding environment with exact energy and SoC accounting.
+
+    Action (5 values in [-1, 1]):
+      action[0]   net power command (+ discharge, - charge), scaled by power_mw;
+      action[1:5] logits of the market allocation (spot, FCAS raise, FCAS lower, idle).
+
+    Accounting rules:
+      * only energy traded on the spot market moves the SoC, and every MWh that
+        crosses the meter is settled at the spot price;
+      * FCAS enablement earns price x enabled MW x dt and is energy neutral, except
+        in intervals flagged by ``contingency_events`` (shape (time, 2): raise and
+        lower flags), where the enabled capacity is delivered and settled at spot;
+      * each FCAS direction is capped by ``fcas_power_mw`` and by the energy room.
+
+    Episodes always end by truncation (there is no terminal state), so agents must
+    bootstrap through the last step.
+    """
 
     metadata = {"render_modes": []}
 
@@ -28,59 +56,62 @@ class JointBatteryEnv(gym.Env):
         self.mode = mode
         self.region = region
         self.episode_steps = episode_steps or self.config.episode_steps
-        self.contingency_events = (
-            np.zeros((len(prices),), dtype=np.float32)
-            if contingency_events is None
-            else np.asarray(contingency_events, dtype=np.float32)
-        )
+        if contingency_events is None:
+            self.contingency_events = np.zeros((len(prices), 2), dtype=np.float32)
+        else:
+            events = np.asarray(contingency_events, dtype=np.float32)
+            if events.shape != (len(prices), 2):
+                raise ValueError(
+                    "contingency_events must have shape (time, 2): "
+                    "raise and lower flags"
+                )
+            self.contingency_events = events
         if scaler is None:
             _, mean, scale = asinh_standardize(self.prices)
         else:
             mean, scale = scaler
         self.scaler = (mean, scale)
+        self._ema = _ema_series(self.prices[:, 0], self.config.potential_ema_tau)
+        self._market_mask = np.array([
+            mode != "fcas",   # spot
+            mode != "spot",   # raise
+            mode != "spot",   # lower
+            True,             # idle
+        ])
         self.window = self.config.window_size
         state_dim = self.window * 7 + 8
         self.observation_space = spaces.Box(
             low=-np.inf, high=np.inf, shape=(state_dim,), dtype=np.float32
         )
-        # net signed power + 5-way allocation logits: spot, FR/FL, SR/SL, DR/DL, idle
+        # net signed power + 4 market-allocation logits (spot, raise, lower, idle)
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(5,), dtype=np.float32)
         self.np_random = np.random.default_rng(seed)
         self.reset(seed=seed)
 
-    def _ema(self, index: int) -> float:
-        tau = self.config.potential_ema_tau
-        start = max(0, index - 288)
-        ema = float(self.prices[start, 0])
-        for spot in self.prices[start + 1:index + 1, 0]:
-            ema = tau * ema + (1.0 - tau) * float(spot)
-        return ema
+    def _scale_price(self, value: float) -> float:
+        mean, scale = self.scaler
+        return float((np.arcsinh(value) - mean[0]) / scale[0])
 
-    def _make_action(self, action: np.ndarray) -> dict[str, float]:
-        logits = np.concatenate((action[:1], action[1:]))
-        allocations = np.exp(logits - logits.max())
-        allocations /= allocations.sum()
-        net = float(action[0])
-        spot_capacity = allocations[0]
-        return {
-            "net_mw": net,
-            "spot_fraction": spot_capacity,
-            "raise_lower": allocations,
-        }
+    def _allocation(self, logits: np.ndarray) -> np.ndarray:
+        scaled = np.asarray(logits, dtype=np.float64) * self.config.allocation_logit_scale
+        scaled = np.where(self._market_mask, scaled, -np.inf)
+        weights = np.exp(scaled - scaled.max())
+        return weights / weights.sum()
 
     def _state(self) -> np.ndarray:
-        start = max(0, self.index - self.window + 1)
+        index = min(self.index, len(self.prices) - 1)
+        start = max(0, index - self.window + 1)
         raw = np.zeros((self.window, 7), dtype=np.float32)
-        available = self.prices[start:self.index + 1]
+        available = self.prices[start:index + 1]
         raw[-len(available):] = available
         normalized, _, _ = asinh_standardize(raw, *self.scaler)
-        ema = self._ema(self.index)
-        hour = (self.index % 288) / 287.0
-        soc = self.soc
+        hour = (index % 288) / 288.0
         extras = np.array([
-            soc, self.prices[self.index, 0],
-            ema, np.sin(2 * np.pi * hour), np.cos(2 * np.pi * hour),
-            self.region / 4.0, self.config.soc_min, self.config.soc_max
+            self.soc,
+            self._scale_price(float(self.prices[index, 0])),
+            self._scale_price(float(self._ema[index])),
+            np.sin(2 * np.pi * hour), np.cos(2 * np.pi * hour),
+            self.region / 4.0, self.config.soc_min, self.config.soc_max,
         ], dtype=np.float32)
         return np.concatenate((normalized.ravel(), extras))
 
@@ -98,92 +129,84 @@ class JointBatteryEnv(gym.Env):
         self.soc = float(self.np_random.uniform(self.config.soc_min, self.config.soc_max))
         self.initial_soc = self.soc
         self.steps = 0
-        self.last_ema = self._ema(self.index)
         return self._state(), {}
 
     def step(self, action: np.ndarray):
-        action = np.asarray(action, dtype=np.float32).clip(-1.0, 1.0)
-        market_logits = action[1:5]
-        allocation = np.exp(market_logits - market_logits.max())
-        allocation /= allocation.sum()
-        spot_fraction = float(allocation[0])
-        raise_fraction = float(allocation[1])
-        lower_fraction = float(allocation[2])
-        idle_fraction = float(allocation[3])
-
         c = self.config
-        soc = self.soc * c.capacity_mwh
-        signed_power = float(action[0]) * c.power_mw
-        capacity_headroom = (c.soc_max * c.capacity_mwh - soc) / c.eta_charge
-        capacity_footroom = (soc - c.soc_min * c.capacity_mwh) * c.eta_discharge
-        if signed_power > 0:
-            max_discharge = min(c.power_mw, capacity_footroom / c.dt_hours)
-            signed_power = min(signed_power, max_discharge)
+        dt = c.dt_hours
+        action = np.asarray(action, dtype=np.float32).clip(-1.0, 1.0)
+        allocation = self._allocation(action[1:5])
+        spot_fraction, raise_fraction, lower_fraction, _ = (float(x) for x in allocation)
+
+        index = min(self.index, len(self.prices) - 1)
+        energy = self.soc * c.capacity_mwh
+        e_min = c.soc_min * c.capacity_mwh
+        e_max = c.soc_max * c.capacity_mwh
+
+        # Spot: the SoC only moves with the energy that is traded (and paid for).
+        spot_mw = float(action[0]) * c.power_mw * spot_fraction
+        max_discharge = max(0.0, min(c.power_mw, (energy - e_min) * c.eta_discharge / dt))
+        max_charge = max(0.0, min(c.power_mw, (e_max - energy) / (c.eta_charge * dt)))
+        spot_mw = float(np.clip(spot_mw, -max_charge, max_discharge))
+        if spot_mw >= 0.0:
+            energy_after_spot = energy - spot_mw * dt / c.eta_discharge
         else:
-            max_charge = min(c.power_mw, capacity_headroom / c.dt_hours)
-            signed_power = max(signed_power, -max_charge)
-        active_power = abs(signed_power) * (1.0 - idle_fraction)
-        signed_power = np.sign(signed_power) * active_power
-        spot_mw = signed_power * spot_fraction
+            energy_after_spot = energy - spot_mw * dt * c.eta_charge
 
-        remaining = c.power_mw - abs(spot_mw)
-        raise_mw = max(0.0, raise_fraction * remaining)
-        lower_mw = max(0.0, lower_fraction * remaining)
-        raise_mw = min(raise_mw, capacity_footroom / c.dt_hours)
-        lower_mw = min(lower_mw, capacity_headroom / c.dt_hours)
+        # FCAS: capacity left after spot, capped by the FCAS limit and the energy room.
+        remaining = max(0.0, c.power_mw - abs(spot_mw))
+        raise_room = max(0.0, (energy_after_spot - e_min) * c.eta_discharge / dt)
+        lower_room = max(0.0, (e_max - energy_after_spot) / (c.eta_charge * dt))
+        raise_mw = min(raise_fraction * remaining, c.fcas_power_mw, raise_room)
+        lower_mw = min(lower_fraction * remaining, c.fcas_power_mw, lower_room)
 
-        row = self.prices[self.index]
+        row = self.prices[index]
         spot_price = float(row[0])
-        fcas_raise = float(row[1] + row[3] + row[5]) / 3.0
-        fcas_lower = float(row[2] + row[4] + row[6]) / 3.0
-        spot_revenue = spot_mw * spot_price * c.dt_hours
-        fcas_revenue = c.dt_hours * (
-            raise_mw * fcas_raise + lower_mw * fcas_lower
+        raise_price = float(row[1] + row[3] + row[5]) / 3.0
+        lower_price = float(row[2] + row[4] + row[6]) / 3.0
+        spot_revenue = spot_mw * spot_price * dt
+        fcas_revenue = dt * (raise_mw * raise_price + lower_mw * lower_price)
+
+        # Contingency delivery: energy crossing the meter is settled at spot.
+        raise_event, lower_event = (float(v) for v in self.contingency_events[index])
+        delivered_mwh = raise_mw * raise_event * dt
+        absorbed_mwh = lower_mw * lower_event * dt
+        energy_new = (
+            energy_after_spot
+            - delivered_mwh / c.eta_discharge
+            + absorbed_mwh * c.eta_charge
         )
-        throughput = abs(spot_mw) * c.dt_hours
+        energy_new = float(np.clip(energy_new, e_min, e_max))
+        event_revenue = (delivered_mwh - absorbed_mwh) * spot_price
+
+        throughput = abs(spot_mw) * dt + delivered_mwh + absorbed_mwh
         degradation = c.degradation_cost * throughput
+        revenue = spot_revenue + fcas_revenue + event_revenue - degradation
 
-        event = float(self.contingency_events[self.index])
-        delivered = (raise_mw + lower_mw) * event * c.dt_hours
-        fcas_revenue += delivered * (fcas_raise if signed_power >= 0 else fcas_lower)
-        revenue = spot_revenue + fcas_revenue - degradation
-
-        if signed_power > 0:
-            soc_change = -signed_power * c.dt_hours / c.eta_discharge
-        else:
-            soc_change = -signed_power * c.dt_hours * c.eta_charge
-        soc_new = np.clip(
-            soc + soc_change,
-            c.soc_min * c.capacity_mwh,
-            c.soc_max * c.capacity_mwh,
-        )
         terminal_soc_penalty = 0.0
         if self.steps + 1 == self.episode_steps:
             terminal_soc_penalty = c.terminal_soc_weight * c.capacity_mwh * abs(
-                soc_new / c.capacity_mwh - self.initial_soc
+                energy_new / c.capacity_mwh - self.initial_soc
             )
 
-        previous_potential = self.last_ema * soc
-        next_ema = c.potential_ema_tau * self.last_ema + (
-            1.0 - c.potential_ema_tau
-        ) * float(row[0])
-        next_potential = next_ema * soc_new
-        shaping = c.shaping_beta * (
-            c.gamma * next_potential - previous_potential
-        )
+        # Potential-based shaping: Phi(s) = EMA(spot) at the state's time x stored energy.
+        ema_now = float(self._ema[index])
+        ema_next = float(self._ema[min(index + 1, len(self.prices) - 1)])
+        shaping = c.shaping_beta * (c.gamma * ema_next * energy_new - ema_now * energy)
         reward = float(revenue - terminal_soc_penalty + shaping)
 
-        self.soc = soc_new / c.capacity_mwh
-        self.last_ema = next_ema
+        self.soc = energy_new / c.capacity_mwh
         self.index += 1
         self.steps += 1
-        terminated = self.steps >= self.episode_steps or self.index >= len(self.prices)
-        truncated = False
+        terminated = False
+        truncated = self.steps >= self.episode_steps or self.index >= len(self.prices)
         return self._state(), reward, terminated, truncated, {
             "revenue": revenue,
+            "spot_revenue": spot_revenue,
+            "fcas_revenue": fcas_revenue,
             "spot_mw": spot_mw,
             "raise_mw": raise_mw,
             "lower_mw": lower_mw,
+            "allocation": allocation,
             "soc": self.soc,
         }
-
