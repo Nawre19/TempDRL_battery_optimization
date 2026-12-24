@@ -1,12 +1,16 @@
 import numpy as np
 import pytest
 
+import torch
+
 from tempdrl.comparison import (
-    CHARGE, IDLE, SlotProfilePolicy, agent_policy, circular_block_bootstrap_ci,
-    constant_policy, evaluate_policy, interquartile_mean, paired_difference,
-    summarize_runs,
+    CHARGE, DISCHARGE, IDLE, SlotProfilePolicy, agent_policy,
+    circular_block_bootstrap_ci, constant_policy, evaluate_policy,
+    evaluate_policy_detailed, interquartile_mean, inventory_adjusted,
+    paired_difference, summarize_runs,
 )
-from tempdrl.training import train_agent
+from tempdrl.config import BatteryConfig
+from tempdrl.training import load_agent, train_agent
 
 STATE_SOC_INDEX = 32 * 7  # first extra feature of the observation
 
@@ -92,3 +96,40 @@ def test_train_and_evaluate_smoke():
     assert len(returns) == 2 and np.isfinite(returns).all()
     days = evaluate_policy(agent_policy(agent), prices, scaler=scaler, max_days=1)
     assert days.shape == (1,) and np.isfinite(days).all()
+
+
+def test_detailed_evaluation_matches_revenue_and_reports_energy():
+    prices = cycle_prices(3)
+    detail = evaluate_policy_detailed(constant_policy(IDLE), prices)
+    assert np.allclose(detail["revenue"], evaluate_policy(constant_policy(IDLE), prices))
+    assert np.allclose(detail["start_energy"], detail["end_energy"])  # idle holds energy
+    assert (detail["start_energy"] > 0).all()
+
+
+def test_selling_free_inventory_is_revenue_but_not_adjusted_revenue():
+    prices = np.zeros((3 * 288, 7), dtype=np.float32)
+    prices[:, 0] = 50.0
+    detail = evaluate_policy_detailed(constant_policy(DISCHARGE), prices)
+    assert (detail["end_energy"] < detail["start_energy"]).all()
+    raw = detail["revenue"].sum()
+    adjusted = inventory_adjusted(detail, price=50.0).sum()
+    assert raw > 0.0                         # selling stored energy looks profitable
+    assert -0.1 * raw < adjusted < 0.0       # ... but it is only the degradation cost
+
+
+def test_idle_policy_has_zero_adjusted_revenue():
+    detail = evaluate_policy_detailed(constant_policy(IDLE), cycle_prices(2))
+    assert np.allclose(inventory_adjusted(detail, price=80.0), 0.0)
+
+
+def test_agent_checkpoint_reloads_with_identical_actions(tmp_path):
+    prices = cycle_prices(3)
+    config = BatteryConfig(seed=1, episode_steps=40, gamma=0.999, shaping_beta=0.0)
+    agent, scaler, _ = train_agent(prices, "latest", seed=1, episodes=1, steps=40,
+                                   batch_size=16, config=config)
+    path = tmp_path / "agent.pt"
+    torch.save(agent.state_dict(), path)
+    reloaded = load_agent(torch.load(path, map_location="cpu", weights_only=True), config)
+    state = np.random.default_rng(0).normal(size=agent.state_dim).astype(np.float32)
+    assert np.allclose(agent.select_action(state, explore=False),
+                       reloaded.select_action(state, explore=False), atol=1e-6)

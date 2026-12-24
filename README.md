@@ -69,10 +69,80 @@ selection) and evaluated deterministically on every full day of
 `<region>_test.parquet`. Every method faces the same initial SoC each day (common
 random numbers). Baselines: idle, the constant discharge policy, and a daily-profile
 rule (charge in the cheapest quarter of the day, discharge in the dearest quarter,
-from training prices only). The report gives the interquartile mean and bootstrap
-interval of the seed totals, paired daily differences with a block bootstrap, and the
-first-versus-last training revenue. Runs are cached in `results/`, so an interrupted
-job resumes where it stopped. Use `--test-days 10 --episodes 2` for a quick smoke run.
-results/
-data/nemosis_cache/
-data/nem2016_2025/*_all.csv
+from training prices only).
+
+Every test day starts with free stored energy, so raw revenue rewards selling it off
+(the constant discharge policy "earns" money without any trading skill) and penalizes
+holding it. The report therefore gives, next to raw revenue, the inventory-adjusted
+revenue `revenue + (E_end - E_start) * eta_discharge * price`, valued at the mean
+training spot price (no test information) and, as a sensitivity check, at the mean test
+spot price. Idle scores exactly zero on this scale. The table also lists the mean end-of-day
+energy: a policy that ends near the energy floor is liquidating inventory.
+
+Other outputs: the interquartile mean of the seed totals (shown only from 4 runs on; with
+fewer runs it equals the mean), the run range (a bootstrap interval over fewer than 8
+seeds is just the min-max range), paired daily differences with a block bootstrap, and
+first-versus-last training revenue. Use at least 5 seeds for conclusions. Runs are cached
+in `results/`, so an interrupted job resumes where it stopped, and runs cached by an older
+version are re-scored from their saved checkpoint without retraining. Use
+`--test-days 10 --episodes 2` for a quick smoke run.
+
+## Experiment helpers
+
+Use `chronological_split` for a train/validation/test separation and
+`rolling_origin_slices` for rolling-origin evaluation.
+
+Use `evaluate_fixed_policy` to run a reference policy over multiple seeds and
+obtain seed totals plus a bootstrap confidence interval. These helpers require
+real chronological market data before yielding scientific NEM results.
+
+## Real NEM data
+
+The November-December 2016 test data and the full 2016 regional data can be
+recreated with:
+
+```bash
+python scripts/build_nem2016_dataset.py
+python scripts/run_real_fixed_policy.py --seeds 1 2 3
+```
+
+Data is sourced from AEMO MMS `DISPATCHPRICE` through NEMOSIS. The generated
+`data/nem2016/manifest.json` records available regions and timestamp gaps.
+
+## Long-range NEM dataset
+
+Download 2016-2025 for all five NEM regions with:
+
+```bash
+python scripts/build_nem2016_dataset.py \
+  --start '2016/01/01 00:00:00' \
+  --end '2025/12/31 23:59:59' \
+  --output data/nem2016_2025
+```
+
+The builder uses a chronological 80/20 train/test split. It writes regional
+train/test Parquet files, combined CSV vectors, and a manifest with source,
+range, timestamp-gap, and split metadata.
+
+## European day-ahead prices
+
+Install the project dependencies and set an ENTSO-E Transparency Platform API
+token:
+
+```bash
+export ENTSOE_API_KEY='<your-token>'
+python scripts/collect_european_prices.py \
+  --start 2016-01-01 --end 2025-12-31 --dry-run
+```
+
+Remove `--dry-run` to collect all configured bidding zones.
+
+## Known modelling simplifications
+
+- The three raise (and the three lower) FCAS prices are averaged into one raise
+  and one lower price; the agent does not choose between fast, slow and delayed
+  services.
+- Degradation is a flat cost per MWh of throughput; efficiencies are constant.
+- Contingency events are not available in the repository data; the environment
+  defaults to none.
+- No price-quantity bands or clearing model: the battery is a price taker.
