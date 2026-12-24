@@ -7,7 +7,8 @@ from torch import nn
 class TemporalEncoder(nn.Module):
     def __init__(self, input_features: int = 7, window_size: int = 32,
                  embedding_dim: int = 64, heads: int = 8, layers: int = 2,
-                 positional: bool = True, pooling: str = "last"):
+                 positional: bool = True, pooling: str = "last",
+                 dropout: float = 0.1):
         super().__init__()
         if pooling not in {"last", "query", "mean"}:
             raise ValueError("pooling must be last, query, or mean")
@@ -25,7 +26,7 @@ class TemporalEncoder(nn.Module):
             self.register_buffer("position_encoding", pe)
         encoder_layer = nn.TransformerEncoderLayer(
             d_model=embedding_dim, nhead=heads, dim_feedforward=embedding_dim * 4,
-            dropout=0.1, batch_first=True, activation="relu", norm_first=False
+            dropout=dropout, batch_first=True, activation="relu", norm_first=False
         )
         self.transformer = nn.TransformerEncoder(encoder_layer, num_layers=layers)
         self.query = nn.Parameter(torch.zeros(1, 1, embedding_dim)) if pooling == "query" else None

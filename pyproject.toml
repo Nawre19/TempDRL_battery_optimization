@@ -13,8 +13,12 @@ dependencies = [
     "torch",
     "gymnasium",
     "scipy",
+    "pyarrow",
     "entsoe-py",
 ]
+
+[project.optional-dependencies]
+dev = ["pytest"]
 
 [tool.pytest.ini_options]
 addopts = "-q"

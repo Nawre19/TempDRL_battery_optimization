@@ -22,6 +22,9 @@ class BatteryConfig:
     shaping_beta: float = 0.0
     terminal_soc_weight: float = 0.0
     dropout: float = 0.1
+    # Market logits are multiplied by this factor before the softmax so that the
+    # allocation can reach the corners of the simplex (tanh outputs lie in [-1, 1]).
+    allocation_logit_scale: float = 5.0
     region_names: tuple[str, ...] = field(
         default_factory=lambda: ("VIC", "NSW", "QLD", "SA", "TAS")
     )

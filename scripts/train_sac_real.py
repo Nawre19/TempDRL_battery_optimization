@@ -30,6 +30,8 @@ def main():
     parser.add_argument("--steps", type=int, default=288)
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--updates", type=int, default=1)
+    parser.add_argument("--encoder", default="transformer",
+                        choices=["transformer", "mlp", "latest", "flat"])
     parser.add_argument("--output", type=Path, default=Path("checkpoints"))
     args = parser.parse_args()
 
@@ -59,12 +61,15 @@ def main():
         action_dim=env.action_space.shape[0],
         seed=args.seed,
         gamma=config.gamma,
-        encoder="transformer",
+        encoder=args.encoder,
         window_size=config.window_size,
         positional=True,
         pooling="last",
+        n_step=config.n_step,
+        dropout=config.dropout,
     )
     args.output.mkdir(parents=True, exist_ok=True)
+    checkpoint = args.output / f"sac_{args.encoder}_{args.region}_seed_{args.seed}.pt"
     episode_returns = []
 
     for episode in range(args.episodes):
@@ -73,9 +78,10 @@ def main():
         for _ in range(args.steps):
             action = agent.select_action(state, explore=True)
             next_state, reward, terminated, truncated, info = env.step(action)
-            done = float(terminated or truncated)
-            agent.buffer.push(state, action, np.float32(reward),
-                              next_state, np.float32(done))
+            # Time-limit truncation is not a terminal state: keep bootstrapping.
+            agent.buffer.push(state, action, np.float32(reward), next_state,
+                              np.float32(terminated),
+                              episode_end=terminated or truncated)
             state = next_state
             episode_return += float(info["revenue"])
             for _ in range(args.updates):
@@ -84,22 +90,18 @@ def main():
                 break
         episode_returns.append(episode_return)
         if (episode + 1) % 10 == 0:
-            torch.save(
-                {
-                    "actor": agent.actor.state_dict(),
-                    "critics": [critic.state_dict() for critic in agent.critics],
-                },
-                args.output / f"sac_{args.region}_seed_{args.seed}.pt",
-            )
+            torch.save(agent.state_dict(), checkpoint)
+    torch.save(agent.state_dict(), checkpoint)
 
     output = {
         "region": args.region,
+        "encoder": args.encoder,
         "seed": args.seed,
         "episodes": args.episodes,
         "episode_returns": episode_returns,
         "mean_last_10": float(np.mean(episode_returns[-10:])),
     }
-    (args.output / f"sac_{args.region}_seed_{args.seed}.json").write_text(
+    (args.output / f"sac_{args.encoder}_{args.region}_seed_{args.seed}.json").write_text(
         json.dumps(output, indent=2),
         encoding="utf-8",
     )
