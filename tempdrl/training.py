@@ -9,6 +9,30 @@ from .env import JointBatteryEnv
 from .sac import SACAgent
 
 
+def make_agent(encoder: str, state_dim: int, action_dim: int, seed: int,
+               config: BatteryConfig) -> SACAgent:
+    return SACAgent(
+        state_dim=state_dim,
+        action_dim=action_dim,
+        seed=seed,
+        gamma=config.gamma,
+        encoder=encoder,
+        window_size=config.window_size,
+        positional=True,
+        pooling="last",
+        n_step=config.n_step,
+        dropout=config.dropout,
+    )
+
+
+def load_agent(payload: dict, config: BatteryConfig, seed: int = 0) -> SACAgent:
+    """Rebuild an agent from ``agent.state_dict()`` (the dimensions are in its meta)."""
+    meta = payload["meta"]
+    agent = make_agent(meta["encoder"], meta["state_dim"], meta["action_dim"], seed, config)
+    agent.load_state_dict(payload)
+    return agent
+
+
 def train_agent(prices: np.ndarray, encoder: str, seed: int, episodes: int,
                 steps: int = 288, batch_size: int = 256, updates: int = 1,
                 config: BatteryConfig | None = None,
@@ -24,17 +48,8 @@ def train_agent(prices: np.ndarray, encoder: str, seed: int, episodes: int,
     env = JointBatteryEnv(
         prices, config=config, mode="joint", seed=seed, episode_steps=steps
     )
-    agent = SACAgent(
-        state_dim=env.observation_space.shape[0],
-        action_dim=env.action_space.shape[0],
-        seed=seed,
-        gamma=config.gamma,
-        encoder=encoder,
-        window_size=config.window_size,
-        positional=True,
-        pooling="last",
-        n_step=config.n_step,
-        dropout=config.dropout,
+    agent = make_agent(
+        encoder, env.observation_space.shape[0], env.action_space.shape[0], seed, config
     )
     episode_returns = []
     for episode in range(episodes):

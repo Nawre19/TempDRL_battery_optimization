@@ -56,28 +56,34 @@ class SlotProfilePolicy:
         return IDLE
 
 
-def evaluate_policy(policy: Policy, prices: np.ndarray,
-                    scaler: tuple[np.ndarray, np.ndarray] | None = None,
-                    config: BatteryConfig | None = None,
-                    episode_steps: int = 288, seed_base: int = 10_000,
-                    max_days: int | None = None) -> np.ndarray:
-    """Revenue of ``policy`` on every full day of ``prices``.
+def evaluate_policy_detailed(policy: Policy, prices: np.ndarray,
+                             scaler: tuple[np.ndarray, np.ndarray] | None = None,
+                             config: BatteryConfig | None = None,
+                             episode_steps: int = 288, seed_base: int = 10_000,
+                             max_days: int | None = None) -> dict[str, np.ndarray]:
+    """Per-day revenue and stored energy (MWh) at the start and end of the day.
 
     Day ``d`` always starts with the same initial SoC (seeded by ``seed_base + d``),
     so every policy faces identical conditions (common random numbers).
     """
+    config = config or BatteryConfig(episode_steps=episode_steps)
     env = JointBatteryEnv(
-        prices, config=config or BatteryConfig(episode_steps=episode_steps),
+        prices, config=config,
         mode="joint", seed=seed_base, episode_steps=episode_steps, scaler=scaler,
     )
     days = len(prices) // episode_steps
+    if days < 1:
+        raise ValueError("need at least one full day of prices")
     if max_days is not None:
         days = min(days, max_days)
-    revenues = np.zeros(days, dtype=np.float64)
+    revenue = np.zeros(days, dtype=np.float64)
+    start_energy = np.zeros(days, dtype=np.float64)
+    end_energy = np.zeros(days, dtype=np.float64)
     for day in range(days):
         state, _ = env.reset(
             seed=seed_base + day, options={"start": day * episode_steps}
         )
+        start_energy[day] = env.soc * config.capacity_mwh
         total = 0.0
         for _ in range(episode_steps):
             action = policy(state, env.index)
@@ -85,8 +91,26 @@ def evaluate_policy(policy: Policy, prices: np.ndarray,
             total += float(info["revenue"])
             if terminated or truncated:
                 break
-        revenues[day] = total
-    return revenues
+        revenue[day] = total
+        end_energy[day] = env.soc * config.capacity_mwh
+    return {"revenue": revenue, "start_energy": start_energy, "end_energy": end_energy}
+
+
+def evaluate_policy(policy: Policy, prices: np.ndarray, *args, **kwargs) -> np.ndarray:
+    """Revenue of ``policy`` on every full day of ``prices`` (see the detailed version)."""
+    return evaluate_policy_detailed(policy, prices, *args, **kwargs)["revenue"]
+
+
+def inventory_adjusted(detail: dict[str, np.ndarray], price: float,
+                       eta_discharge: float = BatteryConfig().eta_discharge) -> np.ndarray:
+    """Daily revenue plus the value of the change in stored energy.
+
+    Every day starts with free stored energy, so raw revenue rewards selling it off and
+    penalizes holding it. The adjustment values the energy difference at ``price``
+    (AUD/MWh, discharge efficiency applied): ``revenue + (E_end - E_start) * eta * price``.
+    """
+    delta = np.asarray(detail["end_energy"]) - np.asarray(detail["start_energy"])
+    return np.asarray(detail["revenue"]) + delta * eta_discharge * price
 
 
 def interquartile_mean(values) -> float:
